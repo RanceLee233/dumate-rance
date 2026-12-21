@@ -110,6 +110,6 @@ npm test
 
 ## 来源与许可证
 
-[上游项目](https://github.com/R227BOUT/magpie-dumate) · [修改说明](NOTICE.md) · [MIT License](LICENSE)
+[上游项目](https://github.com/R227BOUT/magpie-dumate) · [修改说明](NOTICE.md) · [本仓库原创改动适用 MITNC-1.0，上游代码保留 MIT](LICENSE)
 
 DuMate 名称和图标用于识别百度的服务；本项目未经百度或 magpie 官方背书。
