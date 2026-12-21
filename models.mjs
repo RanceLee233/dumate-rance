@@ -38,7 +38,7 @@ export function importModels(config) {
     if (!input.includes("text")) continue
     models[key] = {
       id,
-      name: key === id ? key : `${key} (API: ${id})`,
+      name: id === "model-text" ? "DuMate Auto (智能路由)" : key === id ? key : `${key} (API: ${id})`,
       limit: { context, output },
       tool_call: value.tool_call !== false,
       reasoning: id === "deepseek-v41-flash" || value.reasoning === true || value.capabilities?.reasoning === true,

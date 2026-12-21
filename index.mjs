@@ -22,7 +22,7 @@ import { readFileSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { desktopUserDataDir } from "./paths.mjs"
 import { loadModels } from "./models.mjs"
-import { normalizeReasoningBody } from "./reasoning.mjs"
+import { clientHeaders, gatewayHeaders, liveModels, prepareBody, modelTag, explainError } from "./gateway.mjs"
 
 const PROVIDER_ID = "dumate"
 const PROVIDER_NAME = "百度搭子 DuMate"
@@ -32,14 +32,11 @@ const LOGIN_URL = "https://login.bce.baidu.com/?from=oa_dumate&redirect=https%3A
 const GATEWAY_BASE = "https://dumate-svc.baidu.com/gateway/apis/v1"
 
 const UA =
-  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) DuMate/1.0.82 Chrome/130.0.0.0 Electron/33.0.0 Safari/537.36"
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) DuMate/" + clientHeaders()["dumate-version"] + " Chrome/130.0.0.0 Electron/33.0.0 Safari/537.36"
 
 const TOKEN_TTL_MS = 60 * 60 * 1000 // refresh token hourly; server gives ~14h
 
-// Fallback model catalog (gateway has no /models endpoint). model-text is the
-// auto-routing alias the desktop app itself uses; the gateway resolves it to
-// live upstreams (observed 2026-10-26: responses always echo "model-text" —
-// the router hides upstream identity; id prefix is "gd-").
+// Offline defaults until account discovery succeeds.
 const FALLBACK_MODELS = [
   { id: "model-text", name: "DuMate Auto (智能路由)", context: 192_000, output: 128_000, reasoning: true },
   { id: "dm-auto-model/text.L0", name: "DuMate Auto L0", context: 192_000, output: 128_000, reasoning: true },
@@ -228,6 +225,7 @@ const CHECKIN_BUDGET_MS = 25 * 1000
 // API error — map it to signIn=expired so magpie prompts a re-login.
 function consoleError(payload, fallback) {
   const msg = typeof payload?.message === "string" ? payload.message : JSON.stringify(payload?.message ?? "")
+  if (Number(payload?.code) === 410105) return new Error("签到版本不受支持，请更新 DuMate 和插件，检查 DUMATE_APP_VERSION")
   const err = new Error(`DuMate 接口错误: ${msg || fallback}`)
   if (/登录凭证|重新登录|login/i.test(msg)) err.signIn = "expired"
   return err
@@ -243,6 +241,7 @@ async function consoleGet(path, cookieStr) {
   const res = await fetch(`${CONSOLE_BASE}${path}`, {
     headers: {
       Cookie: cookieStr,
+      ...clientHeaders(),
       "User-Agent": UA,
       Accept: "application/json",
       Referer: `${CONSOLE_BASE}/`,
@@ -276,6 +275,7 @@ async function consolePost(path, body, cookies) {
       Referer: `${CONSOLE_BASE}/`,
       Cookie: cookieStr,
       csrftoken,
+      ...clientHeaders(),
       "User-Agent": UA,
       Accept: "application/json",
     },
@@ -321,6 +321,8 @@ async function fetchGatewayToken(cookieHeader) {
 // ---- Plugin ----------------------------------------------------------------
 
 export const DuMatePlugin = async (input = {}) => {
+  const catalogs = new Map()
+  const host = input.magpie
   const consoleCookies = async (auth) => {
     if (auth?.type !== "oauth" || !Array.isArray(auth.cookies) || !auth.cookies.length) throw signInError(auth)
     return auth.cookies
@@ -368,8 +370,27 @@ export const DuMatePlugin = async (input = {}) => {
 
     provider: {
       id: PROVIDER_ID,
-      async models(provider) {
-        return provider.models
+      async models(provider, { auth } = {}) {
+        if (auth?.type !== "oauth" || !auth.cookies?.length) return provider.models
+        const key = cookieHeaderOf(auth.cookies)
+        try {
+          const { token } = await fetchGatewayToken(key)
+          const res = await fetch(GATEWAY_BASE + "/models", {
+            headers: gatewayHeaders(auth, token), redirect: "error", signal: AbortSignal.timeout(10000),
+          })
+          if (res.status === 401) tokenCache.delete(key)
+          if (!res.ok) throw new Error("DuMate 目录 HTTP " + res.status)
+          const models = liveModels((await res.json()).data)
+          if (catalogs.size >= 64) catalogs.delete(catalogs.keys().next().value)
+          catalogs.set(key, models)
+          return models
+        } catch (e) {
+          if (e?.signIn === "expired") throw e
+          const fallback = { ...(catalogs.get(key) ?? provider.models) }
+          fallback[Symbol.for("magpie.fellBack")] = true
+          fallback[Symbol.for("magpie.fellBackWhy")] = "百度模型目录暂不可用，当前为缓存或参考清单，请稍后刷新"
+          return fallback
+        }
       },
     },
 
@@ -440,7 +461,7 @@ export const DuMatePlugin = async (input = {}) => {
             }
             let bodyText = init?.body
             if (bodyText === undefined && req) bodyText = await req.clone().text()
-            bodyText = normalizeReasoningBody(bodyText)
+            const { body, model } = prepareBody(bodyText, catalogs.get(cookieHeaderOf(cookies)))
             let cred
             try {
               cred = await fetchGatewayToken(cookieHeaderOf(cookies))
@@ -451,24 +472,29 @@ export const DuMatePlugin = async (input = {}) => {
                 { status: expired ? 401 : 502, headers: { "Content-Type": "application/json", "X-Magpie-Sign-In": expired ? "expired" : "kept" } },
               )
             }
-            const headers = new Headers(init?.headers ?? req?.headers)
-            headers.set("Authorization", `Bearer ${cred.token}`)
+            const headers = gatewayHeaders(auth, cred.token)
             headers.set("Content-Type", "application/json")
-            headers.delete("x-api-key")
-            headers.delete("content-length")
+            const accept = new Headers(init.headers ?? req?.headers).get("accept")
+            if (accept) headers.set("Accept", accept)
             const res = await fetch(req ? req.url : input, {
               ...init,
               method: init?.method ?? req?.method ?? "POST",
               headers,
-              body: bodyText,
+              body,
+              signal: init.signal ?? req?.signal,
               redirect: "error",
             })
             if (res.status === 401) {
               tokenCache.delete(cookieHeaderOf(cookies))
               return new Response(
-                JSON.stringify({ error: { message: "DuMate gateway token 已失效并清除缓存，请重试或重新登录", type: "authentication_error" } }),
-                { status: 401, headers: { "Content-Type": "application/json", "X-Magpie-Sign-In": "expired" } },
+                JSON.stringify({ error: { message: "DuMate gateway token 已失效，已清除缓存，请重试。若仍失败请重新登录", type: "authentication_error" } }),
+                { status: 401, headers: { "Content-Type": "application/json", "X-Magpie-Sign-In": "kept" } },
               )
+            }
+            if (!res.ok) return explainError(res)
+            if (model) {
+              const tag = modelTag(res.headers.get("x-dumate-gw-realmodel"))
+              try { await host?.tag?.(PROVIDER_ID, { [model]: tag }) } catch { /* optional host UI */ }
             }
             return res
           },
@@ -586,7 +612,7 @@ export const DuMatePlugin = async (input = {}) => {
           if (Date.now() >= deadline) {
             return { outcome: "failed", message: "签到超时，稍后自动重试" }
           }
-          const beforePoints = parseFloat(before?.totalPoints ?? "0") || 0
+          const beforePoints = parseFloat(before?.totalPoints)
           await consolePost("/api/dumate/points/loginBonus", {}, cookies)
           let after = null
           try {
@@ -595,7 +621,7 @@ export const DuMatePlugin = async (input = {}) => {
           if (after?.hasIssued === true) {
             // Credit is derived from the actual delta, not hardcoded (+500 today
             // but the amount has changed before and may change again).
-            const delta = Math.max(0, Math.round((parseFloat(after.totalPoints ?? "0") || 0) - beforePoints))
+            const delta = Number.isFinite(beforePoints) ? Math.max(0, Math.round(parseFloat(after.totalPoints) - beforePoints)) : 0
             return {
               outcome: "claimed",
               ...(delta ? { credit: delta } : {}),
