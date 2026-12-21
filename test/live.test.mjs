@@ -25,13 +25,13 @@ test("live catalog replaces obsolete choices, scopes failures and tags the uncha
     return stream
   })
   const list = await hooks.provider.models(config,{auth})
-  assert.deepEqual(Object.keys(list),["model-text"])
+  assert.deepEqual(Object.keys(list),["deepseek-1017-1m","deepseek-1017-200k","model-text"])
   assert.equal(list["model-text"].headers,undefined)
   assert.equal(list["model-text"].limit.context,1000000)
   fail = true
   const cached = await hooks.provider.models(config,{auth})
   assert.equal(cached[Symbol.for("magpie.fellBack")],true)
-  assert.deepEqual(Object.keys(cached),["model-text"])
+  assert.deepEqual(Object.keys(cached),["deepseek-1017-1m","deepseek-1017-200k","model-text"])
   const other = await hooks.provider.models(config,{auth:{...auth,cookies:[{name:"other",value:"2"}]}})
   assert.deepEqual(Object.keys(other),["obsolete"])
   const loader = await hooks.auth.loader(get)
@@ -104,4 +104,45 @@ test("check-in sends version on all legs, verifies actual credit and avoids a se
   }
   assert.equal(clientHeaders("1.0.109")["dumate-version"],"1.0.109")
   assert.equal(clientHeaders("invalid")["dumate-version"],"1.0.102")
+})
+
+test("strict IDs select distinct upstream routes and reject unverified bytes before delivery", async t => {
+  const hooks = await plugin()
+  const loader = await hooks.auth.loader(get)
+  const url = loader.baseURL + "/chat/completions"
+  const exact = "deepseek-v4.1-flash-low-latency-1017"
+  let real = exact, sent, calls = 0, cancelled = 0
+  t.mock.method(globalThis, "fetch", async (target, init) => {
+    if (target.endsWith("token/get")) return Response.json({code:0,result:{token:"fixture"}})
+    calls++
+    sent = JSON.parse(init.body)
+    const body = new ReadableStream({
+      start(controller) { controller.enqueue(new TextEncoder().encode("private payload")) },
+      cancel() { cancelled++ },
+    })
+    return new Response(body, {headers:real ? {"x-dumate-gw-realmodel":real} : {}})
+  })
+  for (const [id, upstream, cap] of [
+    ["deepseek-1017-1m", "model-text", 128000],
+    ["deepseek-1017-200k", "model-tm-deepseek", 32000],
+  ]) {
+    real = exact
+    const request = new Request(url, {method:"POST", body:JSON.stringify({model:id, max_tokens:400000})})
+    const ok = await loader.fetch(request)
+    assert.equal(sent.model, upstream)
+    assert.equal(sent.max_tokens, cap)
+    assert.equal(ok.status, 200)
+    await ok.body.cancel()
+    for (real of [null, "kimi-k3.1-pro", exact.replace("1017","1214"), exact + "-other"]) {
+      const before = cancelled
+      const res = await loader.fetch(url, {body:JSON.stringify({model:id, stream:!!real})})
+      assert.equal(sent.model, upstream)
+      assert.equal(res.status, 409)
+      assert.equal(cancelled, before + 1)
+      const data = await res.json()
+      assert.equal(data.error.code, "dumate_version_mismatch")
+      assert.doesNotMatch(JSON.stringify(data), /private payload/)
+    }
+  }
+  assert.equal(calls, 10)
 })

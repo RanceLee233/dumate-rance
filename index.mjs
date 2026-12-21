@@ -22,7 +22,7 @@ import { readFileSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { desktopUserDataDir } from "./paths.mjs"
 import { loadModels } from "./models.mjs"
-import { clientHeaders, gatewayHeaders, liveModels, prepareBody, modelTag, explainError } from "./gateway.mjs"
+import { clientHeaders, gatewayHeaders, strictModels, checkVersion, liveModels, prepareBody, modelTag, explainError } from "./gateway.mjs"
 
 const PROVIDER_ID = "dumate"
 const PROVIDER_NAME = "百度搭子 DuMate"
@@ -349,6 +349,7 @@ export const DuMatePlugin = async (input = {}) => {
         api: GATEWAY_BASE,
         ...was,
         models: {
+          ...strictModels(),
           ...Object.fromEntries(
             FALLBACK_MODELS.map((m) => [
               m.id,
@@ -492,6 +493,8 @@ export const DuMatePlugin = async (input = {}) => {
               )
             }
             if (!res.ok) return explainError(res)
+            const rejected = checkVersion(model, res)
+            if (rejected) return rejected
             if (model) {
               const tag = modelTag(res.headers.get("x-dumate-gw-realmodel"))
               try { await host?.tag?.(PROVIDER_ID, { [model]: tag }) } catch { /* optional host UI */ }

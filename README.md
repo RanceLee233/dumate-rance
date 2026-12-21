@@ -4,16 +4,22 @@
 
 **非官方实验版本。** 百度可能调整接口；此前新进程获取 gateway token 曾返回“服务器内部错误”，2026-11-13 后续验证已能在新进程取 token 并正常调用，但尚未完成长期续期或卸载客户端后的验证。遇到此问题请保留 DuMate 客户端；本插件不会静默改走客户端本地代理。
 
-## 从旧版升级到 v0.4.0
+## 从旧版升级到 v0.5.0
 
-通过 GitHub 安装的用户可在 magpie 插件页更新，随后刷新模型列表。如果原来的 DeepSeek 入口返回 `403 model_access_denied`，可添加自动路由并在客户端选择 `dumate/model-text`。
+在 magpie 插件页更新 GitHub 安装的版本。本地安装请先更新插件文件。刷新账号目录后，可用以下命令保留已有选择并添加三个入口。建议在客户端首选 `dumate/deepseek-1017-1m`，旧会话需要手动切换。
 
 ```bash
 magpie provider refresh dumate
-magpie provider models dumate +model-text
+magpie provider models dumate +deepseek-1017-1m +deepseek-1017-200k +model-text
 ```
 
-百度决定每次实际使用的模型，自动路由不能指定或保证 DeepSeek 1214。通过本地路径安装的用户需要更新本地文件或改用下方的 GitHub 安装方式。
+| 模型 ID | 百度入口 | 上下文 / 输出上限 | 输入 |
+| --- | --- | --- | --- |
+| `dumate/deepseek-1017-1m` | `model-text` | 1M / 128K | 文本、图片 |
+| `dumate/deepseek-1017-200k` | `model-tm-deepseek` | 200K / 32K | 文本 |
+| `dumate/model-text` | `model-text` | 以账号目录为准 | 自动路由，允许其他版本 |
+
+前两项为插件本地别名。实时目录仅在相应上游入口存在时提供，实际能力受账号目录限制。普通和流式请求都在交付正文或工具调用前精确比对响应头 `x-dumate-gw-realmodel`。只有 `deepseek-v4.1-flash-low-latency-1017` 通过。标识缺失或不符时取消响应，返回 HTTP 409 和 `dumate_version_mismatch`，插件不重试或切换模型。百度仍决定请求分配，拦截前可能已经消耗积分。若客户端另有自动回退规则，请直接选择严格入口，避免混用其他模型。
 
 ## 安装与登录
 
@@ -58,7 +64,7 @@ magpie plugin login dumate
 
 桌面回退只读取 `provider.QianfanPersonalQuota.models` 的模型元数据，不导入密钥、地址、请求头、插件、命令或权限。旧清单中的 `dumate/deepseek-v41-flash` 可能已经不可用。
 
-V4.1 前台统一提供 `none / low / high / max`。插件只对 `deepseek-v41-flash` 映射：`none` 删除 `reasoning_effort` 并显式关闭 `thinking` 和 `enable_thinking`；`low` 映射为 `high`；`high / max` 保留对应强度并显式开启思考。百度渠道的 `low` 与 `high` 实际使用同一强度，统一选项方便跨供应商切换，不代表上游拥有四种不同预算。未指定档位时保留上游默认行为。已用官方 DuMate 网关的小请求验证显式关闭时不返回推理内容，`max` 可返回推理 token；短请求不能证明实际计算预算。
+旧直连入口 V4.1 前台统一提供 `none / low / high / max`。插件只对 `deepseek-v41-flash` 映射：`none` 删除 `reasoning_effort` 并显式关闭 `thinking` 和 `enable_thinking`；`low` 映射为 `high`；`high / max` 保留对应强度并显式开启思考。百度渠道的 `low` 与 `high` 实际使用同一强度，统一选项方便跨供应商切换，不代表上游拥有四种不同预算。未指定档位时保留上游默认行为。已用官方 DuMate 网关的小请求验证显式关闭时不返回推理内容，`max` 可返回推理 token；短请求不能证明实际计算预算。
 
 2026-11-13 通过本机 magpie 实测 `high`：普通计算正确回答、SSE 流式工具调用完整返回、接收工具结果后续答正确；普通回答和续答均返回推理 token。这些检查验证基本调用链，不代表所有任务和长会话均已覆盖。
 
